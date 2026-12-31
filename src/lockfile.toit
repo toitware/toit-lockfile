@@ -121,7 +121,8 @@ class Lock:
         else:
           last-update-time = mtime
           stale-count = 0
-        if stale-count >= stale-factor and last-update-time.to-now > stale-duration:
+        // If the clock was set back, the mtime can be in the future.
+        if stale-count >= stale-factor and last-update-time.to-now.abs > stale-duration:
           logger_.debug "stale lock detected" --tags={"path": path}
           on-stale.call path
           // Typically we don't return from the on-stale call, but if we do,
@@ -162,14 +163,17 @@ class Lock:
 
     return task::
       try:
-        e := catch:
-          while true:
-            sleep update-interval
-            // Update the mtime of the lock to indicate that we are still using it.
-            logger_.trace "updating lock mtime" --tags={"path": path}
-            file.update-time path --modification=Time.now
-        if e:
-          logger_.error "update task failed" --tags={"path": path, "error": e}
+        has-failed := false
+        while true:
+          sleep update-interval
+          // Update the mtime of the lock to indicate that we are still using it.
+          logger_.trace "updating lock mtime" --tags={"path": path}
+          // A single update may fail, for example on Windows, when another process
+          // looks at the lock. Without further updates the lock would become stale.
+          e := catch: file.update-time path --modification=Time.now
+          if e and not has-failed:
+            logger_.error "failed to update lock mtime" --tags={"path": path, "error": e}
+          has-failed = e != null
       finally:
         critical-do --no-respect-deadline:
           done-latch_.set true
